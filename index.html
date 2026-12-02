@@ -1,443 +1,228 @@
 <!DOCTYPE html>
-<html lang="pt-BR">
-<head>
-  <meta charset="UTF-8" />
-  <title>Teste 3D Terceira Pessoa - PS4/PC</title>
-  <style>
-    body { margin: 0; overflow: hidden; background: #ffffff; font-family: sans-serif; user-select: none; }
-    #hud {
-      position: fixed; top: 12px; left: 12px; z-index: 10;
-      background: rgba(0, 0, 0, 0.75); color: #fff;
-      padding: 10px 14px; border-radius: 8px; font-size: 13px; line-height: 1.5;
-    }
-    #status { color: #7CFC00; font-weight: bold; }
-    #interact-prompt {
-      position: fixed; bottom: 22%; left: 50%; transform: translateX(-50%);
-      z-index: 15; display: none;
-      background: rgba(15, 23, 42, 0.88); color: #f8fafc;
-      border: 2px solid #fbbf24; border-radius: 10px;
-      padding: 10px 18px; font-size: 15px; font-weight: bold;
-      box-shadow: 0 6px 20px rgba(0,0,0,0.25);
-    }
-    #interact-prompt kbd {
-      background: #fbbf24; color: #0f172a;
-      padding: 2px 7px; border-radius: 5px; margin-right: 4px;
-    }
-  </style>
-  <script type="importmap">
-    {
-      "imports": {
-        "three": "https://unpkg.com/three@0.169.0/build/three.module.js",
-        "three/addons/": "https://unpkg.com/three@0.169.0/examples/jsm/"
-      }
-    }
-  </script>
-</head>
-<body>
-  <div id="hud">
-    <div><strong>WASD / Setas:</strong> Mover | <strong>EspaÃ§o:</strong> Pular | <strong>Mouse:</strong> CÃ¢mera</div>
-    <div><strong>Tecla L:</strong> Suspender / Ativar mouse â€” Estado: <span id="status">ATIVO</span></div>
-    <div><strong>Espada:</strong> <span id="sword-info">Carregando...</span> | <strong>Modelo:</strong> <span id="model-info">Carregando...</span></div>
-  </div>
-
-  <div id="interact-prompt"><kbd>E</kbd> <span id="prompt-text">Pegar espada</span></div>
-
-  <script type="module">
-    import * as THREE from 'three';
-    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-
-    const PLAYER_MODEL_URL = 'https://threejs.org/examples/models/gltf/Soldier.glb';
-    // Modelo de espada externo (.glb) - com fallback caso bloqueie CORS no navegador
-    const SWORD_MODEL_URL = 'https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/Sword/glTF-Binary/Sword.glb';
-
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0xffffff);
-
-    const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 500);
-
-    const renderer = new THREE.WebGLRenderer({ antialias: true });
-    renderer.setSize(window.innerWidth, window.innerHeight);
-    renderer.shadowMap.enabled = true;
-    document.body.appendChild(renderer.domElement);
-
-    const hemiLight = new THREE.HemisphereLight(0xffffff, 0xdddddd, 1.3);
-    hemiLight.position.set(0, 50, 0);
-    scene.add(hemiLight);
-
-    const dirLight = new THREE.DirectionalLight(0xffffff, 1.4);
-    dirLight.position.set(15, 25, 15);
-    dirLight.castShadow = true;
-    scene.add(dirLight);
-
-    const floor = new THREE.Mesh(
-      new THREE.PlaneGeometry(300, 300),
-      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 })
-    );
-    floor.rotation.x = -Math.PI / 2;
-    floor.receiveShadow = true;
-    scene.add(floor);
-
-    const grid = new THREE.GridHelper(300, 150, 0xd8d8d8, 0xeeeeee);
-    grid.position.y = 0.01;
-    scene.add(grid);
-
-    // Jogador
-    const player = new THREE.Group();
-    scene.add(player);
-
-    // Ponto de mÃ£o para segurar a espada quando pegar
-    const handSocket = new THREE.Object3D();
-    handSocket.position.set(0.55, 1.15, 0.35);
-    player.add(handSocket);
-
-    let mixer = null;
-    let idleAction = null;
-    let runAction = null;
-    let jumpAction = null;
-    let activeAction = null;
-    let loadedModel = null;
-
-    function playAction(nextAction) {
-      if (!nextAction || nextAction === activeAction) return;
-      nextAction.reset().fadeIn(0.12).play();
-      if (activeAction) activeAction.fadeOut(0.12);
-      activeAction = nextAction;
-    }
-
-    function createFallbackLowPoly() {
-      const mat = new THREE.MeshStandardMaterial({ color: 0x2b6cb0, flatShading: true });
-      const body = new THREE.Mesh(new THREE.BoxGeometry(0.8, 1.4, 0.5), mat);
-      body.position.y = 0.7;
-      body.castShadow = true;
-
-      const head = new THREE.Mesh(new THREE.DodecahedronGeometry(0.38, 0), mat);
-      head.position.y = 1.75;
-      head.castShadow = true;
-
-      const group = new THREE.Group();
-      group.add(body, head);
-      return group;
-    }
-
-    const loader = new GLTFLoader();
-
-    loader.load(
-      PLAYER_MODEL_URL,
-      (gltf) => {
-        const model = gltf.scene;
-        loadedModel = model;
-
-        model.traverse((child) => {
-          if (child.isMesh) {
-            child.castShadow = true;
-            child.receiveShadow = true;
-          }
-        });
-
-        model.rotation.y += Math.PI;
-
-        const box = new THREE.Box3().setFromObject(model);
-        const height = box.max.y - box.min.y || 1;
-        model.scale.setScalar(1.8 / height);
-
-        player.add(model);
-
-        if (gltf.animations && gltf.animations.length > 0) {
-          mixer = new THREE.AnimationMixer(model);
-          const idleClip = gltf.animations.find((a) => /idle/i.test(a.name)) || gltf.animations[0];
-          const runClip = gltf.animations.find((a) => /walk|run/i.test(a.name)) || gltf.animations[1] || gltf.animations[0];
-          const jumpClip = gltf.animations.find((a) => /jump|fall|air/i.test(a.name)) || null;
-
-          idleAction = mixer.clipAction(idleClip);
-          runAction = mixer.clipAction(runClip);
-          if (jumpClip) {
-            jumpAction = mixer.clipAction(jumpClip);
-            jumpAction.setLoop(THREE.LoopOnce, 1);
-            jumpAction.clampWhenFinished = true;
-          }
-
-          idleAction.play();
-          activeAction = idleAction;
-
-          document.getElementById('model-info').textContent =
-            `OK (${gltf.animations.map((a) => a.name).join(', ')})`;
-        } else {
-          document.getElementById('model-info').textContent = 'OK (sem animaÃ§Ãµes)';
-        }
-      },
-      undefined,
-      () => {
-        loadedModel = createFallbackLowPoly();
-        player.add(loadedModel);
-        document.getElementById('model-info').textContent = 'Fallback low-poly';
-      }
-    );
-
-    // Espada caÃ­da no chÃ£o
-    const swordGroup = new THREE.Group();
-    swordGroup.position.set(0, 0.08, -4.5);
-    swordGroup.rotation.set(Math.PI / 2 - 0.15, 0.4, 0.2);
-    scene.add(swordGroup);
-
-    function createFallbackSword() {
-      const g = new THREE.Group();
-      const blade = new THREE.Mesh(
-        new THREE.BoxGeometry(0.1, 1.3, 0.03),
-        new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.7, roughness: 0.25, flatShading: true })
-      );
-      blade.position.y = 0.75;
-      blade.castShadow = true;
-
-      const guard = new THREE.Mesh(
-        new THREE.BoxGeometry(0.45, 0.08, 0.12),
-        new THREE.MeshStandardMaterial({ color: 0xd97706, metalness: 0.5, roughness: 0.4, flatShading: true })
-      );
-      guard.position.y = 0.1;
-      guard.castShadow = true;
-
-      const hilt = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.04, 0.04, 0.32, 6),
-        new THREE.MeshStandardMaterial({ color: 0x451a03, roughness: 0.8, flatShading: true })
-      );
-      hilt.position.y = -0.1;
-      hilt.castShadow = true;
-
-      g.add(blade, guard, hilt);
-      return g;
-    }
-
-    loader.load(
-      SWORD_MODEL_URL,
-      (gltf) => {
-        const swordMesh = gltf.scene;
-        swordMesh.traverse((child) => {
-          if (child.isMesh) {
-            child.castShadow = true;
-            child.receiveShadow = true;
-          }
-        });
-        const box = new THREE.Box3().setFromObject(swordMesh);
-        const size = new THREE.Vector3();
-        box.getSize(size);
-        const maxDim = Math.max(size.x, size.y, size.z) || 1;
-        swordMesh.scale.setScalar(1.4 / maxDim);
-        swordGroup.add(swordMesh);
-        document.getElementById('sword-info').textContent = 'Modelo externo carregado';
-      },
-      undefined,
-      () => {
-        swordGroup.add(createFallbackSword());
-        document.getElementById('sword-info').textContent = 'Reserva low-poly (CORS/rede)';
-      }
-    );
-
-    // Reconhecimento de mouse adaptado para OrbisWeb (PS4) + PC
-    let mouseSuspended = false; // comeÃ§a ATIVO para girar cÃ¢mera direto
-    let yaw = 0;
-    let pitch = 0.35;
-    let lastMouseX = null;
-    let lastMouseY = null;
-    const statusEl = document.getElementById('status');
-
-    function syncMouseLabel() {
-      statusEl.textContent = mouseSuspended
-        ? 'SUSPENSO (aperte L)'
-        : 'ATIVO (aperte L para suspender)';
-      statusEl.style.color = mouseSuspended ? '#f87171' : '#7CFC00';
-    }
-    syncMouseLabel();
-
-    function tryRequestLock() {
-      try {
-        if (renderer.domElement.requestPointerLock) {
-          renderer.domElement.requestPointerLock();
-        }
-      } catch (_) {}
-    }
-
-    renderer.domElement.addEventListener('pointerdown', () => {
-      if (!mouseSuspended) tryRequestLock();
-    });
-
-    // Pulo e fÃ­sica vertical
-    let vy = 0;
-    let isGrounded = true;
-    const gravity = -22;
-    const jumpForce = 8.5;
-
-    const keys = {};
-    window.addEventListener('keydown', (e) => {
-      keys[e.code] = true;
-
-      if (e.code === 'KeyL') {
-        mouseSuspended = !mouseSuspended;
-        lastMouseX = null;
-        lastMouseY = null;
-        syncMouseLabel();
-        if (!mouseSuspended) {
-          tryRequestLock();
-        } else if (document.pointerLockElement === renderer.domElement && document.exitPointerLock) {
-          try { document.exitPointerLock(); } catch (_) {}
-        }
-      }
-
-      if (e.code === 'Space' && isGrounded) {
-        vy = jumpForce;
-        isGrounded = false;
-        if (jumpAction) {
-          jumpAction.reset().play();
-          playAction(jumpAction);
-        }
-      }
-
-      if (e.code === 'KeyE') {
-        toggleSwordPickup();
-      }
-    });
-
-    window.addEventListener('keyup', (e) => {
-      keys[e.code] = false;
-    });
-
-    // Usa movementX/Y quando disponÃ­vel E fallback por clientX/clientY para OrbisWeb
-    window.addEventListener('mousemove', (e) => {
-      if (mouseSuspended) return;
-
-      const sensitivity = 0.0032;
-      let dx = 0;
-      let dy = 0;
-
-      if (document.pointerLockElement === renderer.domElement && (e.movementX || e.movementY)) {
-        dx = e.movementX || 0;
-        dy = e.movementY || 0;
-      } else {
-        if (lastMouseX !== null && lastMouseY !== null) {
-          dx = e.clientX - lastMouseX;
-          dy = e.clientY - lastMouseY;
-        }
-        lastMouseX = e.clientX;
-        lastMouseY = e.clientY;
-      }
-
-      yaw -= dx * sensitivity;
-      pitch = Math.max(-0.2, Math.min(1.15, pitch + dy * sensitivity));
-    });
-
-    // InteraÃ§Ã£o com a espada (tecla E)
-    let hasSword = false;
-    const promptEl = document.getElementById('interact-prompt');
-    const promptTextEl = document.getElementById('prompt-text');
-    const interactDistance = 3.0;
-
-    function toggleSwordPickup() {
-      const dist = player.position.distanceTo(swordGroup.position);
-      if (!hasSword && dist <= interactDistance) {
-        hasSword = true;
-        handSocket.add(swordGroup);
-        swordGroup.position.set(0, 0, 0);
-        swordGroup.rotation.set(Math.PI / 2, 0, 0);
-        promptTextEl.textContent = 'Soltar espada';
-      } else if (hasSword) {
-        hasSword = false;
-        scene.add(swordGroup);
-        const forwardDrop = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw)).multiplyScalar(1.5);
-        swordGroup.position.set(
-          player.position.x + forwardDrop.x,
-          0.08,
-          player.position.z + forwardDrop.z
-        );
-        swordGroup.rotation.set(Math.PI / 2 - 0.15, player.rotation.y, 0.2);
-        promptTextEl.textContent = 'Pegar espada';
-      }
-    }
-
-    window.addEventListener('resize', () => {
-      camera.aspect = window.innerWidth / window.innerHeight;
-      camera.updateProjectionMatrix();
-      renderer.setSize(window.innerWidth, window.innerHeight);
-    });
-
-    const clock = new THREE.Clock();
-    const speed = 6.5;
-    const camDistance = 5.5;
-
-    function animate() {
-      requestAnimationFrame(animate);
-      const dt = Math.min(clock.getDelta(), 0.05);
-
-      const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
-      const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
-      const move = new THREE.Vector3();
-
-      if (keys['KeyW'] || keys['ArrowUp']) move.add(forward);
-      if (keys['KeyS'] || keys['ArrowDown']) move.sub(forward);
-      if (keys['KeyD'] || keys['ArrowRight']) move.add(right);
-      if (keys['KeyA'] || keys['ArrowLeft']) move.sub(right);
-
-      const isMoving = move.lengthSq() > 0;
-
-      if (isMoving) {
-        move.normalize();
-        player.position.addScaledVector(move, speed * dt);
-        player.rotation.y = Math.atan2(move.x, move.z);
-      }
-
-      // Gravidade e pulo
-      if (!isGrounded || vy > 0) {
-        vy += gravity * dt;
-        player.position.y += vy * dt;
-        if (player.position.y <= 0) {
-          player.position.y = 0;
-          vy = 0;
-          isGrounded = true;
-        }
-      }
-
-      // AnimaÃ§Ã£o no ar / correndo / parado
-      if (!isGrounded) {
-        if (jumpAction) {
-          playAction(jumpAction);
-        } else if (loadedModel) {
-          loadedModel.position.y = Math.max(0, Math.sin(Math.min(1, vy / jumpForce) * Math.PI) * 0.2);
-        }
-      } else {
-        if (loadedModel) loadedModel.position.y = 0;
-        if (isMoving) {
-          playAction(runAction);
-        } else {
-          playAction(idleAction);
-        }
-      }
-
-      // Proximidade da espada -> exibe [E]
-      const distToSword = player.position.distanceTo(swordGroup.position);
-      if (!hasSword && distToSword <= interactDistance) {
-        promptTextEl.textContent = 'Pegar espada';
-        promptEl.style.display = 'block';
-      } else if (hasSword) {
-        promptTextEl.textContent = 'Soltar espada';
-        promptEl.style.display = 'block';
-      } else {
-        promptEl.style.display = 'none';
-      }
-
-      if (mixer) {
-        mixer.update(dt);
-      }
-
-      const offset = new THREE.Vector3(
-        Math.sin(yaw) * Math.cos(pitch) * camDistance,
-        Math.sin(pitch) * camDistance + 1.5,
-        Math.cos(yaw) * Math.cos(pitch) * camDistance
-      );
-
-      camera.position.copy(player.position).add(offset);
-      camera.lookAt(player.position.x, player.position.y + 1.3, player.position.z);
-
-      renderer.render(scene, camera);
-    }
-
-    animate();
-  </script>
-</body>
-</html>
+<html lang="pt-BR"><head><meta charset="utf-8"><title>Orbis Platformer 100</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:Arial,sans-serif;color:#fff}
+canvas{display:block}
+.scr{position:fixed;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;background:rgba(10,15,40,.88);text-align:center;z-index:5}
+.scr.on{display:flex}
+h1{font-size:54px;margin:8px}p{font-size:24px;max-width:900px}
+button{font-size:28px;margin:6px;padding:10px 28px;border-radius:10px;border:2px solid #fff;background:#2a7;color:#fff;cursor:pointer}
+button:focus{outline:4px solid #fc0}
+#hud{position:fixed;top:20px;left:30px;font-size:32px;text-shadow:2px 2px 4px #000;z-index:3;display:none}
+#grid{display:grid;grid-template-columns:repeat(10,72px);gap:6px}
+#grid button{font-size:20px;padding:8px;margin:0}#grid button:disabled{background:#444;opacity:.6}
+#bar{width:520px;height:22px;border:2px solid #fff}#bar i{display:block;height:100%;width:0;background:#fc0}
+label{font-size:24px;margin:6px}
+</style></head><body>
+<div id="hud"></div>
+<div class="scr on" id="load"><h1>Carregando assets da internetâ€¦</h1><div id="bar"><i id="bi"></i></div><p id="lt"></p></div>
+<div class="scr" id="intro"><h1>ORBIS PLATFORMER 100</h1><p>Atravesse 100 fases em 10 mundos. Colete moedas, evolua seu herÃ³i e derrote o guardiÃ£o final.</p><button onclick="UI('menu')">ComeÃ§ar (pular)</button></div>
+<div class="scr" id="menu"><h1>ORBIS PLATFORMER 100</h1>
+<button onclick="startLevel(save.un)">Jogar / Continuar</button><button onclick="UI('levels')">SeleÃ§Ã£o de Fases</button>
+<button onclick="UI('shop')">Loja de Upgrades</button><button onclick="UI('opts')">ConfiguraÃ§Ãµes</button><button onclick="UI('credits')">CrÃ©ditos</button></div>
+<div class="scr" id="levels"><h1>Fases</h1><div id="grid"></div><button onclick="UI('menu')">Voltar</button></div>
+<div class="scr" id="shop"><h1>Loja</h1><p id="coins"></p><div id="items"></div><button onclick="UI('menu')">Voltar</button></div>
+<div class="scr" id="opts"><h1>ConfiguraÃ§Ãµes</h1>
+<label>MÃºsica <input type="range" min="0" max="1" step=".05" id="o_mu"></label><label>SFX <input type="range" min="0" max="1" step=".05" id="o_sf"></label>
+<label>Sensibilidade da cÃ¢mera <input type="range" min="1" max="10" step=".5" id="o_mv"></label>
+<label><input type="checkbox" id="o_inv"> Inverter eixo Y</label><label>Qualidade <select id="o_q"><option value="0.6">Baixa</option><option value="0.8">MÃ©dia</option><option value="1">Alta</option></select></label>
+<button onclick="saveOpts();UI('menu')">Salvar e voltar</button></div>
+<div class="scr" id="credits"><h1>CrÃ©ditos</h1><p>Three.js (modelos e texturas de exemplo), sons do Google Actions Sound Library e mÃºsicas dos exemplos do Three.js. Substitua as URLs no MANIFEST (inÃ­cio do script).</p><button onclick="UI('menu')">Voltar</button></div>
+<div class="scr" id="pause"><h1>Pausado</h1><button onclick="resume()">Continuar</button><button onclick="startLevel(cur)">Reiniciar fase</button><button onclick="UI('menu')">Menu</button></div>
+<div class="scr" id="win"><h1>Fase concluÃ­da!</h1><p id="wt"></p><button onclick="startLevel(Math.min(100,cur+1))">PrÃ³xima</button><button onclick="UI('menu')">Menu</button></div>
+<div class="scr" id="lose"><h1>Derrota</h1><button onclick="startLevel(cur)">Tentar novamente</button><button onclick="UI('menu')">Menu</button></div>
+<div class="scr" id="end"><h1>ðŸ† ZERAMENTO! ðŸ†</h1><p id="et"></p><button onclick="UI('levels')">Revisitar fases</button><button onclick="newGame()">Novo jogo</button></div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+<script>
+"use strict";
+/* ============ MANIFEST: toda URL externa fica aqui ============ */
+const B='https://threejs.org/examples/', S='https://actions.google.com/sounds/v1/';
+const MANIFEST={
+ models:{player:[B+'models/gltf/RobotExpressive/RobotExpressive.glb',1.8],horse:[B+'models/gltf/Horse.glb',2.2],parrot:[B+'models/gltf/Parrot.glb',1.2],stork:[B+'models/gltf/Stork.glb',1.6]},
+ tex:{grass:B+'textures/terrain/grasslight-big.jpg',brick:B+'textures/brick_diffuse.jpg',wood:B+'textures/hardwood2_diffuse.jpg',lava:B+'textures/lava/lavatile.jpg',water:B+'textures/water.jpg'},
+ snd:{m0:B+'sounds/358232_j_s_song.mp3',m1:B+'sounds/376737_Skullbeatz___Bad_Cat_Maste.mp3',
+  jump:S+'cartoon/cartoon_boing.ogg',coin:S+'cartoon/pop.ogg',hit:S+'cartoon/clang_and_wobble.ogg',dash:S+'cartoon/slide_whistle_to_drum_hit.ogg',
+  land:S+'cartoon/wood_plank_flicks.ogg',up:S+'cartoon/cartoon_cowbell.ogg',win:S+'cartoon/cartoon_cowbell.ogg',lose:S+'cartoon/clang_and_wobble.ogg',end:S+'cartoon/cartoon_cowbell.ogg'}
+};
+const BIOMES=[['Campina',0x7ec8ff,'grass'],['Tijolos',0xffb870,'brick'],['Floresta',0x9be58a,'wood'],['Lago',0x66ddee,'water'],['VulcÃ£o',0xff6a3a,'lava'],
+ ['Colinas',0xcfe8a0,'grass'],['Fortaleza',0xb49bd8,'brick'],['Bosque Antigo',0xd9c27a,'wood'],['Abismo Azul',0x4a78d8,'water'],['NÃºcleo de Fogo',0xd42a2a,'lava']];
+/* ============ Utilidades / save ============ */
+const $=i=>document.getElementById(i),lerp=(a,b,t)=>a+(b-a)*t;
+const DEF=()=>({un:1,coins:0,up:{speed:0,jump:0,life:0,coin:0,dash:0},st:{t:0,c:0,d:0,b:0},opt:{mv:5,sf:.7,mu:.4,inv:0,q:1}});
+let save=DEF();try{save=Object.assign(DEF(),JSON.parse(localStorage.getItem('opw100')||'{}'))}catch(e){}
+const persist=()=>{try{localStorage.setItem('opw100',JSON.stringify(save))}catch(e){}};
+function rng(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+/* ============ AssetManager (fila, progresso, cache, fallback) ============ */
+const A={m:{},t:{},s:{},done:0,total:0,fail:[]};
+const TO=(p,ms)=>Promise.race([p,new Promise(r=>setTimeout(()=>r(null),ms))]);
+A.load=async function(onp){
+ const gl=new THREE.GLTFLoader(),tl=new THREE.TextureLoader();tl.setCrossOrigin('anonymous');const jobs=[];
+ const tick=n=>{A.done++;onp(A.done/A.total,n)};
+ const add=(n,fn,store,k)=>{A.total++;jobs.push(TO(fn(),20000).then(r=>{if(r)store[k]=r;else A.fail.push(n);tick(n)}).catch(()=>{A.fail.push(n);tick(n)}))};
+ for(const k in MANIFEST.models)add(k,()=>new Promise(r=>gl.load(MANIFEST.models[k][0],r,undefined,()=>r(null))),A.m,k);
+ for(const k in MANIFEST.tex)add(k,()=>new Promise(r=>tl.load(MANIFEST.tex[k],t=>{t.wrapS=t.wrapT=THREE.RepeatWrapping;r(t)},undefined,()=>r(null))),A.t,k);
+ for(const k in MANIFEST.snd)add(k,()=>new Promise(r=>{const a=new Audio();a.crossOrigin='anonymous';a.preload='auto';a.oncanplaythrough=()=>r(a);a.onerror=()=>r(null);a.src=MANIFEST.snd[k]}),A.s,k);
+ await Promise.all(jobs);
+};
+let music=null;
+function sfx(k,v=1){const a=A.s[k];if(!a)return;try{const c=a.cloneNode();c.volume=Math.min(1,save.opt.sf*v);c.play().catch(()=>{})}catch(e){}}
+function playMusic(k){const a=A.s[k];if(music&&music!==a)music.pause();music=a;if(!a)return;a.loop=true;a.volume=save.opt.mu;a.play().catch(()=>{})}
+function fit(g,h){const o=g.scene.clone(true);const bb=new THREE.Box3().setFromObject(o),sz=new THREE.Vector3();bb.getSize(sz);const s=h/(sz.y||1);o.scale.multiplyScalar(s);
+ const b2=new THREE.Box3().setFromObject(o);o.position.y-=(b2.min.y+b2.max.y)/2;const w=new THREE.Group();w.add(o);return w}
+function mkModel(k,fb){const m=A.m[k];if(m){const w=fit(m,MANIFEST.models[k][1]);const mix=m.animations&&m.animations.length?new THREE.AnimationMixer(w.children[0]):null;w.userData.mix=mix;w.userData.clips=m.animations;return w}
+ const w=new THREE.Mesh(new THREE.BoxGeometry(1,MANIFEST.models[k][1],1),new THREE.MeshLambertMaterial({color:fb}));return w}
+function playClip(w,name){const u=w.userData;if(!u||!u.mix||u.cur===name)return;const c=THREE.AnimationClip.findByName(u.clips,name);if(!c)return;if(u.act)u.act.fadeOut(.2);u.act=u.mix.clipAction(c).reset().fadeIn(.2).play();u.cur=name}
+/* ============ FÃ­sica e fÃ³rmulas (viabilidade das fases) ============ */
+const G=30,V=8,J=12.5,DS=20,DT=.18,PHX=.4,PHY=.9;
+const AIR=2*J/G, REACH=V*AIR, MAXH=J*J/(2*G); // alcance 1 pulo ~6.6, altura ~2.6 (upgrades sÃ³ ajudam)
+/* gerador paramÃ©trico: t=(n-1)/99 */
+function gen(n){const r=rng(n*7919+13),t=(n-1)/99,boss=n%10===0,L={p:[],c:[],e:[],sp:[],hz:[],cp:[],boss:boss};
+ let x=0,y=0,z=0,pd=8,pmov=false;L.p.push({x,y,z,w:8,d:8,k:0});
+ const N=12+Math.floor(n*.27);
+ for(let i=1;i<=N;i++){
+  const last=i===N&&boss,w=last?14:lerp(6,2.4,t)*(.85+r()*.3),d=w;
+  let gap=lerp(1.4,.65*REACH,t)*(.7+r()*.3);if(pmov)gap*=.6;
+  z-=pd/2+gap+d/2;x+=(r()-.5)*Math.min(w,pd)*.8;y+=Math.max(-1.5,Math.min(.6*MAXH,(r()-.5)*2*lerp(0,1.5,t)));
+  const q={x,y,z,w,d,k:0};
+  if(!last&&i>2&&r()<Math.min(.5,t*.9)){q.k=1;q.amp=lerp(1,3.2,t);q.spd=lerp(.6,1.6,t);q.ph=r()*6}
+  else if(!last&&i>4&&r()<lerp(0,.3,t))q.k=2;
+  pmov=q.k===1;L.p.push(q);pd=d;
+  const top=y+.5;
+  if(!last&&r()<.1)L.sp.push({x,y:top+.15,z});
+  if(!last&&q.k===0&&w>=3.4&&r()<lerp(0,.3,t))L.hz.push({x:x+w/3,y:top+.25,z,hx:w/6,hz:w/2-.2});
+  if(i%6===0)L.cp.push({x,y:top,z,pi:L.p.length-1});
+  for(let c=0;c<3;c++)L.c.push({x:x+(c-1)*.8,y:top+1.2,z:z+(c-1)*.5});
+  if(n>=3&&q.k===0&&w>=3.4&&!last&&r()<lerp(.12,.5,t))L.e.push({t:0,x,y:top+.9,z,rx:w/2-.8,sp:lerp(1.5,4,t),hp:1,p:L.p.length-1});
+  if(n>=15&&!last&&i>3&&r()<lerp(.05,.22,t))L.e.push({t:1,x,y:top+3,z,hp:1,sp:lerp(2.5,5,t)});
+  if(n>=30&&q.k===0&&w>=3.4&&!last&&r()<lerp(.05,.25,t))L.e.push({t:2,x,y:top+.9,z,hp:1,cd:lerp(3,1.4,t)});
+ }
+ const lq=L.p[L.p.length-1];
+ if(boss)L.e.push({t:3,x:lq.x,y:lq.y+1.6,z:lq.z,hp:n===100?6:3,sp:lerp(2.5,5,t),arena:lq});
+ L.goal={x:lq.x,y:lq.y+.5,z:lq.z-(boss?4:0)};return L}
+/* ============ Cena ============ */
+const R=new THREE.WebGLRenderer({antialias:false});R.setPixelRatio(1);document.body.appendChild(R.domElement);
+const sc=new THREE.Scene(),cam=new THREE.PerspectiveCamera(65,1,.1,300),world=new THREE.Group();sc.add(world);
+sc.add(new THREE.HemisphereLight(0xffffff,0x445566,.9));const sun=new THREE.DirectionalLight(0xffffff,.7);sun.position.set(30,60,20);sc.add(sun);
+function resize(){const q=save.opt.q;R.setSize(innerWidth*q,innerHeight*q,false);R.domElement.style.width='100%';R.domElement.style.height='100%';cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix()}
+addEventListener('resize',resize);
+/* ============ Estado de jogo ============ */
+let cur=1,L=null,mode='load',P=null,yaw=0,pitch=.45,locked=false,drag=false,lastT=0,tLevel=0,cpPos=null,boss=null,goalOn=true;
+let meshP=[],meshE=[],meshC=[],bullets=[],goalM=null,pm=null;
+const inp={f:0,r:0,jp:0,jh:0,dash:0},keys={};
+const boxG=new THREE.BoxGeometry(1,1,1),coinG=new THREE.CylinderGeometry(.35,.35,.1,12);
+function clearWorld(){while(world.children.length)world.remove(world.children[0]);meshP=[];meshE=[];meshC=[];bullets=[]}
+function startLevel(n){cur=n;L=gen(n);clearWorld();hideAll();const bi=Math.floor((n-1)/10),B_=BIOMES[bi];
+ sc.background=new THREE.Color(B_[1]);sc.fog=new THREE.Fog(B_[1],40,150);
+ const mt=new THREE.MeshLambertMaterial({color:0xffffff,map:A.t[B_[2]]||null}),mcol=new THREE.MeshLambertMaterial({color:0xaa5533}),mcr=new THREE.MeshLambertMaterial({color:0xddbb55,map:A.t.wood||null});
+ L.p.forEach(q=>{const m=new THREE.Mesh(boxG,q.k===2?mcr:(q.k===1?mcol:mt));m.scale.set(q.w,1,q.d);m.position.set(q.x,q.y,q.z);world.add(m);
+  q.m=m;q.hx=q.w/2;q.hy=.5;q.hz=q.d/2;q.on=true;q.x0=q.x;q.ddx=0;q.t=0;q.fall=false;meshP.push(m)});
+ L.sp.forEach(s=>{const m=new THREE.Mesh(boxG,new THREE.MeshLambertMaterial({color:0x22ccff}));m.scale.set(1.4,.3,1.4);m.position.set(s.x,s.y,s.z);world.add(m)});
+ L.hz.forEach(h=>{const m=new THREE.Mesh(boxG,new THREE.MeshLambertMaterial({color:0xff2222}));m.scale.set(h.hx*2,.5,h.hz*2);m.position.set(h.x,h.y,h.z);world.add(m)});
+ L.cp.forEach(c=>{const m=new THREE.Mesh(boxG,new THREE.MeshLambertMaterial({color:0xffee44}));m.scale.set(.2,2.5,.2);m.position.set(c.x+1,c.y+1.2,c.z);world.add(m);c.m=m});
+ L.c.forEach(c=>{const m=new THREE.Mesh(coinG,new THREE.MeshLambertMaterial({color:0xffcc00,emissive:0x553300}));m.rotation.x=Math.PI/2;m.position.set(c.x,c.y,c.z);world.add(m);c.m=m;c.got=false});
+ L.e.forEach(e=>{e.m=mkModel(e.t===1?'parrot':e.t===2?'stork':'horse',[0xcc3333,0x3366cc,0x9933cc,0x111111][e.t]);if(e.t===3)e.m.scale.multiplyScalar(2.2);e.m.position.set(e.x,e.y,e.z);world.add(e.m);
+  e.x0=e.x;e.dir=1;e.t0=0;e.inv=0;e.cdt=e.cd||0;e.dead=false;if(e.m.userData.mix)playClip(e.m,e.m.userData.clips[0]&&e.m.userData.clips[0].name)});
+ goalOn=!L.boss;const gm=new THREE.Mesh(boxG,new THREE.MeshLambertMaterial({color:0x33ff66}));gm.scale.set(.4,4,.4);gm.position.set(L.goal.x,L.goal.y+2,L.goal.z);world.add(gm);goalM=gm;gm.visible=goalOn;
+ for(let i=0;i<8;i++){const b=new THREE.Mesh(new THREE.SphereGeometry(.3,8,8),new THREE.MeshBasicMaterial({color:0xff5500}));b.visible=false;b.userData={on:false,vx:0,vy:0,vz:0};world.add(b);bullets.push(b)}
+ const pmod=mkModel('player',0x3377ff);world.add(pmod);pm=pmod;
+ const hp=3+save.up.life;P={x:0,y:1.6,z:0,vx:0,vy:0,vz:0,hp:hp,max:hp,ground:null,coy:0,buf:0,jumps:0,dash:0,dcd:0,dx:0,dz:-1,inv:0,face:0};cpPos={x:0,y:1.8,z:0};
+ boss=L.e.find(e=>e.t===3)||null;tLevel=0;mode='play';playMusic('m'+(bi%2));$('hud').style.display='block';yaw=0;pitch=.45;lockPtr()}
+function respawn(dmg){P.x=cpPos.x;P.y=cpPos.y+1;P.z=cpPos.z;P.vx=P.vy=P.vz=0;P.inv=1.5;save.st.d++;if(dmg){P.hp--;sfx('hit');if(P.hp<=0)return lose()}}
+function lose(){mode='over';unlock();sfx('lose');save.st.d++;persist();UI('lose')}
+function winLevel(){mode='over';unlock();sfx('win');const bonus=Math.round(5*(1+.25*save.up.coin));save.coins+=bonus;if(cur===save.un&&cur<100)save.un=cur+1;persist();
+ if(cur===100){sfx('end');$('et').innerHTML='Tempo total: '+Math.round(save.st.t)+'s<br>Moedas coletadas: '+save.st.c+'<br>Upgrades comprados: '+save.st.b+'<br>Derrotas/quedas: '+save.st.d;UI('end')}
+ else{$('wt').textContent='Fase '+cur+' concluÃ­da em '+tLevel.toFixed(1)+'s (+'+bonus+' moedas de bÃ´nus)';UI('win')}}
+function newGame(){const o=save.opt;save=DEF();save.opt=o;persist();UI('menu')}
+/* ============ Entrada: teclado, mouse, Pointer Lock, gamepad ============ */
+addEventListener('keydown',e=>{keys[e.code]=1;if(e.code==='Space'||e.code==='KeyZ'){inp.jp=1;inp.jh=1}if(e.code==='ShiftLeft'||e.code==='KeyJ'||e.code==='KeyX')inp.dash=1;
+ if((e.code==='Escape'||e.code==='KeyP')&&mode==='play')pause();if(e.code.indexOf('Arrow')===0||e.code==='Space')e.preventDefault()});
+addEventListener('keyup',e=>{keys[e.code]=0;if(e.code==='Space'||e.code==='KeyZ')inp.jh=0});
+function lockPtr(){try{const p=R.domElement.requestPointerLock&&R.domElement.requestPointerLock();if(p&&p.catch)p.catch(()=>{})}catch(e){}}
+function unlock(){try{document.exitPointerLock&&document.exitPointerLock()}catch(e){}}
+document.addEventListener('pointerlockchange',()=>{locked=document.pointerLockElement===R.domElement;if(!locked&&mode==='play'&&!drag&&lockedOnce)pause()});
+document.addEventListener('pointerlockerror',()=>{locked=false}); // fallback: arrastar com botÃ£o do mouse
+let lockedOnce=false;document.addEventListener('pointerlockchange',()=>{if(locked)lockedOnce=true});
+R.domElement.addEventListener('mousedown',()=>{if(mode==='play'){drag=true;if(!locked)lockPtr()}});addEventListener('mouseup',()=>drag=false);
+addEventListener('mousemove',e=>{if(mode!=='play'||(!locked&&!drag))return;rotCam(e.movementX||0,e.movementY||0,.0022)});
+function rotCam(dx,dy,k){const s=save.opt.mv*k;yaw-=dx*s;pitch+=dy*s*(save.opt.inv?-1:1);pitch=Math.max(-.1,Math.min(1.2,pitch))}
+function pad(dt){const g=(navigator.getGamepads&&navigator.getGamepads()||[])[0];if(!g)return;const dz=v=>Math.abs(v)<.2?0:v;
+ inp.r+=dz(g.axes[0]);inp.f-=dz(g.axes[1]);if(mode==='play')rotCam(dz(g.axes[2])*900*dt,dz(g.axes[3])*900*dt,.0022);
+ const b=i=>g.buttons[i]&&g.buttons[i].pressed;if(b(0)&&!pad.j){inp.jp=1}pad.j=b(0);inp.jh=inp.jh||b(0);if(b(2)&&!pad.d)inp.dash=1;pad.d=b(2);if(b(9)&&!pad.o&&mode==='play')pause();pad.o=b(9)}
+function pause(){if(mode!=='play')return;mode='pause';unlock();UI('pause')}
+function resume(){hideAll();mode='play';lastT=performance.now();lockPtr()}
+/* ============ Loop de jogo ============ */
+function overlap(p,q){return Math.abs(p.x-q.x)<PHX+q.hx&&Math.abs(p.z-q.z)<PHX+q.hz&&Math.abs(p.y-q.y)<PHY+q.hy}
+function solveH(axis){for(const q of L.p){if(!q.on||!overlap(P,q))continue;if(P.y-PHY<q.y+q.hy-.2){
+  if(axis==='x'){P.x=P.x>q.x?q.x+q.hx+PHX:q.x-q.hx-PHX;P.vx=0}else{P.z=P.z>q.z?q.z+q.hz+PHX:q.z-q.hz-PHX;P.vz=0}}}}
+function dmg(from){if(P.inv>0)return;P.hp--;P.inv=1.2;sfx('hit');const dx=P.x-from.x,dz=P.z-from.z,l=Math.hypot(dx,dz)||1;P.vx=dx/l*8;P.vz=dz/l*8;P.vy=7;if(P.hp<=0)lose()}
+const fw=new THREE.Vector3();
+function update(dt){tLevel+=dt;save.st.t+=dt;const t=performance.now()/1000;
+ inp.f=0;inp.r=0;if(keys.KeyW||keys.ArrowUp)inp.f++;if(keys.KeyS||keys.ArrowDown)inp.f--;if(keys.KeyD||keys.ArrowRight)inp.r++;if(keys.KeyA||keys.ArrowLeft)inp.r--;pad(dt);
+ // plataformas mÃ³veis / instÃ¡veis
+ for(const q of L.p){q.ddx=0;if(q.k===1&&q.on){const nx=q.x0+Math.sin(t*q.spd+q.ph)*q.amp;q.ddx=nx-q.x;q.x=nx}
+  if(q.k===2&&q.t>0){q.t-=dt;if(q.t<=0){q.on=false;q.fall=true}}if(q.fall){q.y-=25*dt;if(q.y<-60)q.fall=false}q.m.position.set(q.x,q.y,q.z)}
+ if(P.ground&&P.ground.on)P.x+=P.ground.ddx;
+ const sp=V*(1+.08*save.up.speed),c=Math.cos(yaw),s=Math.sin(yaw);
+ let dx=-s*inp.f+c*inp.r,dz=-c*inp.f-s*inp.r;const l=Math.hypot(dx,dz);if(l>1){dx/=l;dz/=l}
+ if(l>.1){P.dx=dx/(Math.hypot(dx,dz)||1);P.dz=dz/(Math.hypot(dx,dz)||1);P.face=Math.atan2(dx,dz)}
+ P.dcd-=dt;if(inp.dash&&P.dcd<=0&&P.dash<=0){P.dash=DT;P.dcd=1.4-.15*save.up.dash;sfx('dash')}inp.dash=0;
+ if(P.dash>0){P.dash-=dt;P.vx=P.dx*DS;P.vz=P.dz*DS;P.vy=0}else{const k=Math.min(1,dt*(P.ground?14:6));P.vx+=(dx*sp-P.vx)*k;P.vz+=(dz*sp-P.vz)*k;P.vy-=G*dt}
+ P.coy=P.ground?.12:P.coy-dt;P.buf=inp.jp?.12:P.buf-dt;
+ if(P.buf>0&&P.coy>0){P.vy=J*(1+.06*save.up.jump);P.buf=0;P.coy=0;P.jumps=1;sfx('jump')}
+ else if(inp.jp&&!P.ground&&P.jumps<2&&P.coy<=0){P.vy=J*(1+.06*save.up.jump)*.9;P.jumps=2;sfx('jump')}
+ inp.jp=0;if(!inp.jh&&P.vy>4)P.vy-=G*.6*dt; // pulo variÃ¡vel
+ P.x+=P.vx*dt;solveH('x');P.z+=P.vz*dt;solveH('z');
+ const was=P.ground;P.ground=null;P.y+=P.vy*dt;
+ for(const q of L.p){if(!q.on||!overlap(P,q))continue;if(P.vy<=0){P.y=q.y+q.hy+PHY;P.vy=0;P.ground=q;P.jumps=0;if(q.k===2&&q.t<=0&&!q.fall)q.t=.7}else{P.y=q.y-q.hy-PHY;P.vy=0}}
+ if(P.ground&&!was)sfx('land',.5);
+ for(const sp_ of L.sp)if(Math.abs(P.x-sp_.x)<1&&Math.abs(P.z-sp_.z)<1&&Math.abs(P.y-PHY-sp_.y)<.5&&P.vy<=0){P.vy=21;P.jumps=1;sfx('jump')}
+ for(const h of L.hz)if(Math.abs(P.x-h.x)<PHX+h.hx&&Math.abs(P.z-h.z)<PHX+h.hz&&Math.abs(P.y-PHY-h.y)<.5)dmg(h);
+ for(const c of L.cp)if(Math.hypot(P.x-c.x,P.z-c.z)<2.5&&P.y>c.y-1&&P.y<c.y+3){cpPos.x=c.x;cpPos.y=c.y+1;cpPos.z=c.z;c.m.material.color.set(0x44ff44)}
+ P.inv-=dt;if(P.y<-40)respawn(true);
+ for(const c of L.c){if(c.got)continue;c.m.rotation.z+=dt*3;if(Math.abs(P.x-c.x)<1&&Math.abs(P.y-c.y)<1.6&&Math.abs(P.z-c.z)<1){c.got=true;c.m.visible=false;const v=Math.round(1*(1+.25*save.up.coin));save.coins+=v;save.st.c+=v;sfx('coin')}}
+ for(const e of L.e)enemy(e,dt);
+ for(const b of bullets){const u=b.userData;if(!u.on)continue;b.position.x+=u.vx*dt;b.position.y+=u.vy*dt;b.position.z+=u.vz*dt;u.t-=dt;
+  if(u.t<=0)u.on=b.visible=false;else if(b.position.distanceTo(new THREE.Vector3(P.x,P.y,P.z))<.9){u.on=b.visible=false;dmg(b.position)}}
+ if(boss&&boss.dead&&!goalOn){goalOn=true;goalM.visible=true}
+ if(goalOn&&Math.hypot(P.x-L.goal.x,P.z-L.goal.z)<2&&Math.abs(P.y-L.goal.y-1)<3)winLevel();
+ // modelo do jogador
+ pm.position.set(P.x,P.y,P.z);pm.rotation.y=P.face;const mix=pm.userData.mix;if(mix){mix.update(dt);playClip(pm,P.ground?(Math.hypot(P.vx,P.vz)>1?'Running':'Idle'):'Jump')}
+ pm.visible=P.inv<=0||Math.floor(t*12)%2===0;
+ // cÃ¢mera suave, sem atravessar chÃ£o
+ const D=6.5,tx=P.x,ty=P.y+1,tz=P.z,cp=Math.cos(pitch);
+ const wx=tx+Math.sin(yaw)*cp*D,wy=Math.max(ty+Math.sin(pitch)*D,P.y-.2),wz=tz+Math.cos(yaw)*cp*D,k=Math.min(1,dt*12);
+ cam.position.x+=(wx-cam.position.x)*k;cam.position.y+=(wy-cam.position.y)*k;cam.position.z+=(wz-cam.position.z)*k;cam.lookAt(tx,ty,tz);
+ $('hud').textContent='Fase '+cur+' / 100   ðŸª™ '+save.coins+'   â¤ '+Math.max(0,P.hp)+'/'+P.max}
+function enemy(e,dt){if(e.dead)return;const t=performance.now()/1000;e.inv-=dt;
+ if(e.t===0){e.x+=e.dir*e.sp*dt;if(Math.abs(e.x-e.x0)>e.rx)e.dir*=-1;e.m.rotation.y=e.dir>0?Math.PI/2:-Math.PI/2}
+ else if(e.t===1){const dx=P.x-e.x,dy=P.y-e.y,dz=P.z-e.z,d=Math.hypot(dx,dy,dz);if(d<14){e.x+=dx/d*e.sp*dt;e.y+=dy/d*e.sp*dt*.6;e.z+=dz/d*e.sp*dt;e.m.rotation.y=Math.atan2(dx,dz)}else e.y+=Math.sin(t*2)*dt}
+ else if(e.t===2){e.cdt-=dt;e.m.rotation.y=Math.atan2(P.x-e.x,P.z-e.z);if(e.cdt<=0&&Math.hypot(P.x-e.x,P.z-e.z)<25){e.cdt=e.cd;const b=bullets.find(b=>!b.userData.on);if(b){const dx=P.x-e.x,dy=P.y-e.y,dz=P.z-e.z,d=Math.hypot(dx,dy,dz)||1;b.position.set(e.x,e.y+.5,e.z);Object.assign(b.userData,{on:true,t:4,vx:dx/d*9,vy:dy/d*9,vz:dz/d*9});b.visible=true}}}
+ else{const dx=P.x-e.x,dz=P.z-e.z,d=Math.hypot(dx,dz)||1,a=e.arena;if(d<22){e.x+=dx/d*e.sp*dt*(Math.sin(t*1.5)>.5?1.8:.6);e.z+=dz/d*e.sp*dt*(Math.sin(t*1.5)>.5?1.8:.6)}
+  e.x=Math.max(a.x-a.hx+1.5,Math.min(a.x+a.hx-1.5,e.x));e.z=Math.max(a.z-a.hz+1.5,Math.min(a.z+a.hz-1.5,e.z));e.y=a.y+a.hy+1.8;e.m.rotation.y=Math.atan2(dx,dz)}
+ e.m.position.set(e.x,e.y,e.z);if(e.m.userData.mix)e.m.userData.mix.update(dt);
+ const rad=e.t===3?2.2:.9,h=e.t===3?2.2:1;
+ if(Math.hypot(P.x-e.x,P.z-e.z)<rad+PHX&&Math.abs(P.y-e.y)<h+PHY){
+  if((P.vy<0&&P.y-PHY>e.y)||P.dash>0){if(e.inv>0)return;P.vy=11;P.jumps=1;e.hp--;e.inv=1;sfx('hit');if(e.hp<=0){e.dead=true;e.m.visible=false;sfx('coin')}}
+  else dmg(e)}}
+function loop(now){requestAnimationFrame(loop);const dt=Math.min(.05,(now-lastT)/1000||0);lastT=now;if(mode==='play'&&L)update(dt);R.render(sc,cam)}
+/* ============ UI ============ */
+function hideAll(){document.querySelectorAll('.scr').forEach(s=>s.classList.remove('on'))}
+function UI(id){hideAll();unlock();if(!['pause'].includes(id)&&id!=='lose'&&id!=='win'&&id!=='end'&&mode!=='load')mode='menu';
+ if(id==='menu'){$('hud').style.display='none';mode='menu'}if(id==='levels')buildGrid();if(id==='shop')buildShop();if(id==='opts')loadOpts();$(id).classList.add('on');persist()}
+function buildGrid(){const g=$('grid');g.innerHTML='';for(let i=1;i<=100;i++){const b=document.createElement('button');b.textContent=i<save.un?'âœ”'+i:i;b.disabled=i>save.un;b.onclick=()=>startLevel(i);g.appendChild(b)}}
+const UPS=[['speed','Velocidade'],['jump','Impulso de pulo'],['life','Vida/escudo'],['coin','BÃ´nus de moedas'],['dash','Dash (recarga)']];
+function buildShop(){$('coins').textContent='Moedas: '+save.coins;const it=$('items');it.innerHTML='';
+ UPS.forEach(([k,n])=>{const lv=save.up[k],cost=15*(lv+1)*(lv+1),b=document.createElement('button');b.textContent=lv>=5?n+' (MÃX)':n+' Nv '+lv+' â†’ '+(lv+1)+' ('+cost+')';b.disabled=lv>=5||save.coins<cost;
+  b.onclick=()=>{save.coins-=cost;save.up[k]++;save.st.b++;sfx('up');persist();buildShop()};it.appendChild(b)})}
+function loadOpts(){const o=save.opt;$('o_mu').value=o.mu;$('o_sf').value=o.sf;$('o_mv').value=o.mv;$('o_inv').checked=!!o.inv;$('o_q').value=o.q}
+function saveOpts(){const o=save.opt;o.mu=+$('o_mu').value;o.sf=+$('o_sf').value;o.mv=+$('o_mv').value;o.inv=$('o_inv').checked?1:0;o.q=+$('o_q').value;if(music)music.volume=o.mu;resize();persist()}
+/* ============ Boot ============ */
+resize();requestAnimationFrame(loop);
+A.load((p,n)=>{$('bi').style.width=Math.round(p*100)+'%';$('lt').textContent=Math.round(p*100)+'% â€” '+n}).then(()=>{
+ if(A.fail.length)console.warn('Falharam:',A.fail);$('lt').textContent=A.fail.length?('ConcluÃ­do (falhas: '+A.fail.join(', ')+' â€” usando fallback)'):'Pronto!';
+ setTimeout(()=>{mode='menu';UI('intro')},600)});
+  
+</script></body></html>
