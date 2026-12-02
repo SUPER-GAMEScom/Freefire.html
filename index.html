@@ -32,7 +32,6 @@
     import * as THREE from 'three';
     import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
-    // URL de exemplo de modelo .glb (troque pela URL do seu modelo low-poly)
     const MODEL_URL = 'https://threejs.org/examples/models/gltf/Soldier.glb';
 
     const scene = new THREE.Scene();
@@ -45,7 +44,6 @@
     renderer.shadowMap.enabled = true;
     document.body.appendChild(renderer.domElement);
 
-    // IluminaÃ§Ã£o bÃ¡sica para mundo branco de teste
     const hemiLight = new THREE.HemisphereLight(0xffffff, 0xdddddd, 1.3);
     hemiLight.position.set(0, 50, 0);
     scene.add(hemiLight);
@@ -55,7 +53,6 @@
     dirLight.castShadow = true;
     scene.add(dirLight);
 
-    // ChÃ£o branco vazio de teste + grade sutil para noÃ§Ã£o de movimento
     const floor = new THREE.Mesh(
       new THREE.PlaneGeometry(300, 300),
       new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 })
@@ -68,11 +65,22 @@
     grid.position.y = 0.01;
     scene.add(grid);
 
-    // Container do jogador
     const player = new THREE.Group();
     scene.add(player);
 
-    // Fallback low-poly caso o modelo externo falhe
+    let mixer = null;
+    let idleAction = null;
+    let runAction = null;
+    let activeAction = null;
+    let loadedModel = null;
+
+    function playAction(nextAction) {
+      if (!nextAction || nextAction === activeAction) return;
+      nextAction.reset().fadeIn(0.15).play();
+      if (activeAction) activeAction.fadeOut(0.15);
+      activeAction = nextAction;
+    }
+
     function createFallbackLowPoly() {
       const mat = new THREE.MeshStandardMaterial({ color: 0x2b6cb0, flatShading: true });
       const body = new THREE.Mesh(new THREE.BoxGeometry(0.8, 1.4, 0.5), mat);
@@ -83,8 +91,12 @@
       head.position.y = 1.75;
       head.castShadow = true;
 
+      const nose = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.35, 4), mat);
+      nose.rotation.x = Math.PI / 2;
+      nose.position.set(0, 1.75, 0.45);
+
       const group = new THREE.Group();
-      group.add(body, head);
+      group.add(body, head, nose);
       return group;
     }
 
@@ -93,29 +105,57 @@
       MODEL_URL,
       (gltf) => {
         const model = gltf.scene;
+        loadedModel = model;
+
         model.traverse((child) => {
           if (child.isMesh) {
             child.castShadow = true;
             child.receiveShadow = true;
           }
         });
-        // Ajusta escala aproximada caso o modelo venha gigante ou minÃºsculo
+
+        // Corrige frente/costas caso o modelo venha virado ao contrÃ¡rio
+        model.rotation.y += Math.PI;
+
         const box = new THREE.Box3().setFromObject(model);
         const height = box.max.y - box.min.y || 1;
         const scale = 1.8 / height;
         model.scale.setScalar(scale);
+
         player.add(model);
-        document.getElementById('model-info').textContent = 'Modelo externo carregado';
+
+        if (gltf.animations && gltf.animations.length > 0) {
+          mixer = new THREE.AnimationMixer(model);
+
+          // Tenta achar animaÃ§Ãµes de parado (Idle) e andando/correndo (Walk/Run)
+          const idleClip =
+            gltf.animations.find((a) => /idle/i.test(a.name)) || gltf.animations[0];
+          const runClip =
+            gltf.animations.find((a) => /walk|run/i.test(a.name)) ||
+            gltf.animations[1] ||
+            gltf.animations[0];
+
+          idleAction = mixer.clipAction(idleClip);
+          runAction = mixer.clipAction(runClip);
+
+          idleAction.play();
+          activeAction = idleAction;
+
+          document.getElementById('model-info').textContent =
+            `Animado (${gltf.animations.map((a) => a.name).join(', ')})`;
+        } else {
+          document.getElementById('model-info').textContent = 'Carregado (sem animaÃ§Ãµes no arquivo)';
+        }
       },
       undefined,
       () => {
-        player.add(createFallbackLowPoly());
+        loadedModel = createFallbackLowPoly();
+        player.add(loadedModel);
         document.getElementById('model-info').textContent = 'Reserva low-poly (verifique URL/CORS)';
       }
     );
 
-    // Controle de suspensÃ£o do mouse com a tecla L
-    let mouseSuspended = true; // comeÃ§a suspenso atÃ© apertar L ou travar
+    let mouseSuspended = true;
     let yaw = 0;
     let pitch = 0.35;
     const statusEl = document.getElementById('status');
@@ -126,6 +166,7 @@
       statusEl.textContent = mouseSuspended ? 'SUSPENSO (aperte L)' : 'ATIVO (aperte L para suspender)';
     }
 
+    const keys = {};
     window.addEventListener('keydown', (e) => {
       keys[e.code] = true;
       if (e.code === 'KeyL') {
@@ -137,7 +178,6 @@
       }
     });
 
-    const keys = {};
     window.addEventListener('keyup', (e) => {
       keys[e.code] = false;
     });
@@ -165,7 +205,6 @@
       requestAnimationFrame(animate);
       const dt = clock.getDelta();
 
-      // DireÃ§Ã£o horizontal baseada no yaw da cÃ¢mera
       const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
       const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
       const move = new THREE.Vector3();
@@ -175,14 +214,21 @@
       if (keys['KeyD'] || keys['ArrowRight']) move.add(right);
       if (keys['KeyA'] || keys['ArrowLeft']) move.sub(right);
 
-      if (move.lengthSq() > 0) {
+      const isMoving = move.lengthSq() > 0;
+
+      if (isMoving) {
         move.normalize();
         player.position.addScaledVector(move, speed * dt);
-        const targetAngle = Math.atan2(move.x, move.z);
-        player.rotation.y = targetAngle;
+        player.rotation.y = Math.atan2(move.x, move.z);
+        playAction(runAction);
+      } else {
+        playAction(idleAction);
       }
 
-      // CÃ¢mera em terceira pessoa atrÃ¡s do jogador
+      if (mixer) {
+        mixer.update(dt);
+      }
+
       const offset = new THREE.Vector3(
         Math.sin(yaw) * Math.cos(pitch) * camDistance,
         Math.sin(pitch) * camDistance + 1.5,
